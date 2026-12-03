@@ -1,0 +1,145 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="theme-color" content="#101426">
+<title>Minha Tela — Compartilhe ao vivo</title>
+<script src="https://unpkg.com/peerjs@1.5.4/dist/peerjs.min.js"></script>
+<style>
+:root{color-scheme:dark;--bg:#0d1120;--panel:#171e33;--line:#303b5b;--text:#f3f5ff;--muted:#aab4d0;--purple:#8878ff;--green:#55d6a2}
+*{box-sizing:border-box}body{margin:0;min-height:100vh;padding:26px;background:radial-gradient(ellipse at 50% 0,#252653 0,#0d1120 58%);font:16px system-ui,Arial;color:var(--text);display:grid;place-items:center}
+main{width:min(760px,100%)}header{text-align:center;margin:0 0 24px}h1{font-size:clamp(32px,6vw,48px);letter-spacing:-1.5px;margin:0 0 8px}header p{color:var(--muted);margin:0}
+.panel{background:#171e33ed;border:1px solid var(--line);border-radius:22px;padding:clamp(18px,4vw,30px);box-shadow:0 24px 80px #0006}
+.tabs{display:flex;gap:9px;margin-bottom:22px}.tab{flex:1;padding:13px 8px;border:1px solid var(--line);border-radius:12px;background:#10172a;color:var(--muted);font-weight:700;cursor:pointer}.tab.active{background:#332d66;border-color:var(--purple);color:white}
+h2{font-size:21px;margin:0 0 8px}p{line-height:1.5}.muted{color:var(--muted)}label{display:block;color:var(--muted);font-size:13px;margin:18px 0 7px}
+input{width:100%;padding:14px;border:1px solid var(--line);border-radius:12px;background:#0c1325;color:white;font-size:18px;letter-spacing:1px}
+button{border:0;border-radius:12px;padding:14px 17px;background:var(--purple);color:white;font-weight:750;font-size:15px;cursor:pointer}button:disabled{opacity:.5;cursor:not-allowed}.wide{width:100%;margin-top:16px}.secondary{background:#2a3552}.stop{background:#a83e5a}
+.codebox{display:flex;gap:9px}.codebox input{min-width:0}.status{margin-top:17px;padding:13px 14px;border:1px solid var(--line);border-radius:12px;background:#0c1325;color:var(--muted);font-size:14px;line-height:1.45}.status.ok{color:var(--green)}.status.err{color:#ff9dac}
+#videoWrap{display:none;margin-top:20px}video{display:block;width:100%;max-height:65vh;aspect-ratio:16/9;object-fit:contain;background:#05070d;border:1px solid var(--line);border-radius:14px}
+.note{font-size:12px;color:#8994b2;margin-top:18px;line-height:1.5}.hide{display:none!important}.linkhint{font-size:13px;color:var(--muted);margin-top:10px}
+@media(max-width:480px){body{padding:15px}.tabs{flex-direction:column}}
+</style>
+</head>
+<body>
+<main>
+<header><h1>Minha Tela <span style="color:#9b8fff">↗</span></h1><p>Compartilhe sua tela com um link. Sem instalar programas.</p></header>
+<section class="panel">
+  <div class="tabs">
+    <button class="tab active" id="shareTab">Quero compartilhar</button>
+    <button class="tab" id="watchTab">Quero assistir</button>
+  </div>
+
+  <section id="sharePane">
+    <h2>Transmitir minha tela</h2>
+    <p class="muted">Crie uma sala, escolha o que deseja mostrar e mande o código para seu amigo.</p>
+    <button class="wide" id="start">🖥️ Compartilhar minha tela</button>
+    <div id="shareInfo" class="hide">
+      <label>Seu código de convite</label>
+      <div class="codebox"><input id="myCode" readonly><button class="secondary" id="copy">Copiar</button></div>
+      <p class="linkhint">Mande este código para seu amigo. Ele abre o mesmo site e escolhe “Quero assistir”.</p>
+      <button class="wide stop" id="stop">Parar transmissão</button>
+    </div>
+  </section>
+
+  <section id="watchPane" class="hide">
+    <h2>Assistir à transmissão</h2>
+    <p class="muted">Digite o código que a pessoa transmitindo enviou para você.</p>
+    <label for="friendCode">Código de convite</label>
+    <input id="friendCode" placeholder="Cole o código aqui" autocomplete="off">
+    <button class="wide" id="connect">Entrar e assistir</button>
+  </section>
+
+  <div id="status" class="status">Pronto. Escolha se você vai compartilhar ou assistir.</div>
+  <div id="videoWrap"><video id="screen" autoplay playsinline controls></video></div>
+  <p class="note">Dica de privacidade: antes de transmitir, feche conversas e documentos privados. O navegador sempre pedirá sua autorização para compartilhar a tela.</p>
+</section>
+</main>
+<script>
+const $=id=>document.getElementById(id);
+let peer=null, stream=null, calls=[], incomingCall=null, mode=null;
+const setStatus=(msg,kind="")=>{$("status").textContent=msg;$("status").className="status "+kind};
+const makeId=()=> "tela-"+Array.from(crypto.getRandomValues(new Uint8Array(6)),n=>"ABCDEFGHJKLMNPQRSTUVWXYZ23456789"[n%32]).join("");
+function tabs(which){
+  $("sharePane").classList.toggle("hide",which!=="share");
+  $("watchPane").classList.toggle("hide",which!=="watch");
+  $("shareTab").classList.toggle("active",which==="share");
+  $("watchTab").classList.toggle("active",which==="watch");
+}
+$("shareTab").onclick=()=>tabs("share");
+$("watchTab").onclick=()=>tabs("watch");
+
+function makePeer(id){
+  return new Promise((resolve,reject)=>{
+    const p=new Peer(id,{debug:1});
+    const timer=setTimeout(()=>reject(new Error("O servidor de conexão demorou para responder. Tente novamente.")),15000);
+    p.on("open",()=>{clearTimeout(timer);resolve(p)});
+    p.on("error",e=>{clearTimeout(timer);reject(e)});
+  });
+}
+$("start").onclick=async()=>{
+  $("start").disabled=true;
+  try{
+    if(!navigator.mediaDevices?.getDisplayMedia)throw new Error("Seu navegador não permite compartilhar tela. Abra o site por HTTPS no Chrome ou Edge.");
+    setStatus("Escolha a tela ou janela no aviso do navegador…");
+    stream=await navigator.mediaDevices.getDisplayMedia({video:true,audio:true});
+    const id=makeId();
+    peer=await makePeer(id);mode="host";
+    $("myCode").value=id;
+    $("shareInfo").classList.remove("hide");
+    setStatus("Você está ao vivo! Envie o código ao seu amigo.","ok");
+    peer.on("call",call=>{
+      incomingCall=call;
+      call.answer(stream);
+      call.on("close",()=>{calls=calls.filter(c=>c!==call)});
+      calls.push(call);
+    });
+    stream.getVideoTracks()[0].addEventListener("ended",stopHost);
+  }catch(e){
+    if(stream){stream.getTracks().forEach(t=>t.stop());stream=null}
+    $("start").disabled=false;
+    setStatus(e.message||"Não foi possível iniciar a transmissão.","err");
+  }
+};
+$("copy").onclick=async()=>{
+  try{await navigator.clipboard.writeText($("myCode").value);setStatus("Código copiado! Envie para seu amigo.","ok")}
+  catch{ $("myCode").select();document.execCommand("copy");setStatus("Código copiado!","ok")}
+};
+function stopHost(){
+  if(stream){stream.getTracks().forEach(t=>t.stop());stream=null}
+  calls.forEach(c=>c.close());calls=[];
+  if(peer){peer.destroy();peer=null}
+  $("shareInfo").classList.add("hide");$("start").disabled=false;
+  setStatus("Transmissão encerrada.");
+}
+$("stop").onclick=stopHost;
+
+$("connect").onclick=async()=>{
+  const id=$("friendCode").value.trim().toLowerCase();
+  if(!/^tela-[a-z0-9]{6}$/.test(id)){setStatus("Confira o código e tente novamente.","err");return}
+  $("connect").disabled=true;
+  try{
+    setStatus("Conectando à sala…");
+    peer=await makePeer();
+    mode="viewer";
+    const call=peer.call(id);
+    if(!call)throw new Error("Não foi possível iniciar a conexão.");
+    calls.push(call);
+    call.on("stream",remote=>{
+      $("screen").srcObject=remote;
+      $("videoWrap").style.display="block";
+      setStatus("Conectado! Você está assistindo à tela ao vivo.","ok");
+    });
+    call.on("close",()=>{ $("screen").srcObject=null;$("videoWrap").style.display="none";setStatus("A transmissão foi encerrada.")});
+    call.on("error",e=>setStatus("Erro na transmissão: "+e.message,"err"));
+    setTimeout(()=>{if(!$("screen").srcObject)setStatus("Ainda conectando… confira se o código está certo e se a pessoa continua transmitindo.")},7000);
+  }catch(e){
+    if(peer){peer.destroy();peer=null}
+    $("connect").disabled=false;
+    setStatus(e.message||"Não foi possível conectar.","err");
+  }
+};
+window.addEventListener("beforeunload",()=>{if(stream)stream.getTracks().forEach(t=>t.stop());if(peer)peer.destroy()});
+</script>
+</body>
+</html>
